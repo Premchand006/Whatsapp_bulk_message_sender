@@ -1,0 +1,63 @@
+version: '3.8'
+
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: wa-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    command: redis-server --appendonly yes
+    networks:
+      - wa-network
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    container_name: wa-backend
+    ports:
+      - "3001:3001"
+    environment:
+      - NODE_ENV=production
+      - PORT=3001
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - DB_PATH=/app/data/wa_sender.db
+      - WA_SESSION_PATH=/app/data/wa_session
+      - LOG_FILE=/app/logs/wa_sender_log.jsonl
+      - FRONTEND_URL=http://localhost:5173
+    volumes:
+      - ./server/data:/app/data
+      - ./server/logs:/app/logs
+    depends_on:
+      - redis
+    networks:
+      - wa-network
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./client
+      dockerfile: Dockerfile
+    container_name: wa-frontend
+    ports:
+      - "5173:5173"
+    environment:
+      - VITE_API_URL=http://localhost:3001
+      - VITE_WS_URL=ws://localhost:3001
+    depends_on:
+      - backend
+    networks:
+      - wa-network
+    restart: unless-stopped
+
+volumes:
+  redis-data:
+
+networks:
+  wa-network:
+    driver: bridge
+
