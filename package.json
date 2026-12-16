@@ -1,6 +1,6 @@
 {
   "name": "whatsapp-bulk-messaging",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "WhatsApp Web Bulk Messaging Platform",
   "private": true,
   "workspaces": [
@@ -9,11 +9,12 @@
   ],
   "scripts": {
     "dev": "concurrently \"npm run dev:server\" \"npm run dev:client\"",
+    "dev:sim": "concurrently -n server,client \"cd server && npm run dev:sim\" \"npm run dev:client\"",
     "dev:server": "cd server && npm run dev",
     "dev:client": "cd client && npm run dev",
-    "build": "npm run build:client && npm run build:server",
+    "build": "npm run build:client",
     "build:client": "cd client && npm run build",
-    "build:server": "cd server && npm run build",
+    "start": "npm run build:client && cd server && npm start",
     "test": "cd server && npm test",
     "docker:up": "docker-compose up -d",
     "docker:down": "docker-compose down",
@@ -23,4 +24,3 @@
     "concurrently": "^8.2.2"
   }
 }
-

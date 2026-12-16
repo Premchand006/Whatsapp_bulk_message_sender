@@ -1,311 +1,372 @@
 const express = require('express');
 const multer = require('multer');
 const { v4: uuidv4 } = require('uuid');
-const router = express.Router();
 
 const { parseCSV, parseText } = require('../utils/csvParser');
 const { renderTemplate, validateTemplate } = require('../utils/templateEngine');
-const db = require('../database/db');
-const whatsappService = require('../services/whatsappService');
-const jobQueue = require('../services/jobQueue');
-const logger = require('../utils/logger');
 const { normalizeAndMergeEntries } = require('../utils/mergeAndNormalize');
 
-// Configure multer for file uploads
-const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: {
-    fileSize: 5 * 1024 * 1024 // 5MB max
-  }
-});
+const DEFAULT_TEMPLATE = 'Hello {{name}}! Your number is {{number}}.';
+const MAX_RECIPIENTS = 5000;
+
+// Safety floors: these keep sending at a human-like pace regardless of client input
+const LIMITS = {
+  minDelay: { min: 2, max: 600, def: 5 },
+  maxDelay: { min: 2, max: 900, def: 15 },
+  maxPerHour: { min: 1, max: 200, def: 50 },
+  maxPerDay: { min: 1, max: 1000, def: 500 }
+};
+
+function clampInt(value, { min, max, def }) {
+  const n = parseInt(value, 10);
+  if (Number.isNaN(n)) return def;
+  return Math.min(max, Math.max(min, n));
+}
+
+function normalizeOptions(options = {}) {
+  const minDelay = clampInt(options.minDelay ?? process.env.DEFAULT_MIN_DELAY, LIMITS.minDelay);
+  const maxDelay = Math.max(minDelay, clampInt(options.maxDelay ?? process.env.DEFAULT_MAX_DELAY, LIMITS.maxDelay));
+  return {
+    minDelay,
+    maxDelay,
+    randomize: options.randomize !== false,
+    maxPerHour: clampInt(options.maxPerHour ?? process.env.DEFAULT_MAX_PER_HOUR, LIMITS.maxPerHour),
+    maxPerDay: clampInt(options.maxPerDay ?? process.env.DEFAULT_MAX_PER_DAY, LIMITS.maxPerDay),
+    skipPreviouslySent: options.skipPreviouslySent !== false
+  };
+}
+
+function mergeOptions() {
+  return {
+    minLength: parseInt(process.env.MIN_PHONE_LENGTH || '8', 10),
+    defaultCountryCode: process.env.DEFAULT_COUNTRY_CODE || ''
+  };
+}
+
+function csvEscape(value) {
+  const s = value === null || value === undefined ? '' : String(value);
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
 
 /**
- * POST /api/validate
- * Validate input data and return preview
+ * @param {Object} deps
+ * @param {Object} deps.db
+ * @param {import('../services/jobRunner').JobRunner} deps.runner
+ * @param {Object} deps.whatsapp
+ * @param {Object} deps.logger
  */
-router.post('/validate', upload.single('csvFile'), async (req, res) => {
-  try {
+function createRouter({ db, runner, whatsapp, logger }) {
+  const router = express.Router();
+
+  const upload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 5 * 1024 * 1024 }, // 5MB max
+    fileFilter: (req, file, cb) => {
+      const ok = /\.(csv|txt)$/i.test(file.originalname) || /csv|text\/plain|excel/.test(file.mimetype);
+      cb(ok ? null : new Error('Only .csv files are allowed'), ok);
+    }
+  });
+
+  const handle = (fn) => async (req, res) => {
+    try {
+      await fn(req, res);
+    } catch (error) {
+      const status = error.status || 500;
+      if (status >= 500) logger.error('API error', { path: req.path, error: error.message, stack: error.stack });
+      res.status(status).json({
+        error: status >= 500 ? 'internal_error' : 'request_error',
+        message: error.message
+      });
+    }
+  };
+
+  /**
+   * POST /api/validate
+   * Validate input data (text and/or CSV) and return the merged, deduplicated list with a preview
+   */
+  router.post('/validate', (req, res, next) => {
+    upload.single('csvFile')(req, res, (err) => {
+      if (err) {
+        return res.status(400).json({ error: 'validation_error', message: err.message });
+      }
+      next();
+    });
+  }, handle(async (req, res) => {
     const { rawText } = req.body;
     const file = req.file;
+    const hasText = typeof rawText === 'string' && rawText.trim().length > 0;
 
-    if (!rawText && !file) {
+    if (!hasText && !file) {
       return res.status(400).json({
         error: 'validation_error',
-        message: 'Either rawText or CSV file is required'
+        message: 'Provide phone numbers in the text box, upload a CSV file, or both'
       });
     }
 
-    let textEntries = [];
+    const textEntries = hasText ? parseText(rawText) : [];
     let csvEntries = [];
-
-    // Parse text entries if provided
-    if (rawText && typeof rawText === 'string' && rawText.trim().length > 0) {
-      try {
-        textEntries = parseText(rawText);
-      } catch (err) {
-        logger.error('Text parsing failed', { error: err.message });
-        return res.status(400).json({
-          error: 'validation_error',
-          message: 'Failed to parse text input',
-          details: err.message
-        });
-      }
-    }
-
-    // Parse CSV entries if file provided
     if (file) {
       try {
         csvEntries = await parseCSV(file.buffer);
       } catch (err) {
-        logger.error('CSV parsing failed', { error: err.message });
         return res.status(400).json({
           error: 'validation_error',
-          message: 'Failed to parse CSV file',
-          details: err.message
+          message: `Failed to parse CSV file: ${err.message}`
         });
       }
     }
 
-    // Normalize, validate, and merge both sources
-    const minLength = parseInt(process.env.MIN_PHONE_LENGTH || '8', 10);
-    const {
-      entries,
-      duplicatesRemoved,
-      sourceCounts
-    } = normalizeAndMergeEntries(textEntries, csvEntries, { minLength });
+    const { entries, duplicatesRemoved, invalidRemoved, invalidSamples, sourceCounts } =
+      normalizeAndMergeEntries(textEntries, csvEntries, mergeOptions());
 
-    if (!entries || entries.length === 0) {
+    if (entries.length === 0) {
       return res.status(400).json({
         error: 'validation_error',
-        message: 'No valid entries found after normalization and deduplication'
+        message: 'No valid phone numbers found. Use international format with country code, e.g. 919876543210',
+        invalidRemoved,
+        invalidSamples
       });
     }
 
-    const template = req.body.template || 'Hello {{name}}! Your number is {{number}}.';
+    if (entries.length > MAX_RECIPIENTS) {
+      return res.status(400).json({
+        error: 'validation_error',
+        message: `Too many recipients (${entries.length}). Maximum per job is ${MAX_RECIPIENTS}.`
+      });
+    }
 
-    // Generate preview (first 3 personalized messages)
+    const template = req.body.template || DEFAULT_TEMPLATE;
+    const templateValidation = validateTemplate(template);
+
     const preview = entries.slice(0, 3).map((entry) => ({
       number: entry.number,
       name: entry.name,
-      exampleMessage: renderTemplate(template, entry)
+      exampleMessage: templateValidation.valid ? renderTemplate(template, entry) : null
     }));
+
+    const alreadyMessaged = entries.filter((e) => db.hasNumberBeenSent(e.number)).length;
 
     res.json({
       entries,
       preview,
       duplicatesRemoved,
+      invalidRemoved,
+      invalidSamples,
+      alreadyMessaged,
       sourceCounts,
-      total: entries.length
+      total: entries.length,
+      templateErrors: templateValidation.errors
     });
-  } catch (error) {
-    logger.error('Validation error', { error: error.message });
-    res.status(500).json({
-      error: 'internal_error',
-      message: 'Unexpected error during validation',
-      details: error.message
-    });
-  }
-});
+  }));
 
-/**
- * POST /api/start
- * Start a new sending job
- */
-router.post('/start', async (req, res) => {
-  try {
-    const { entries, template, options } = req.body;
+  /**
+   * POST /api/start
+   * Start a new sending job
+   */
+  router.post('/start', handle(async (req, res) => {
+    const { entries, template, options, consent } = req.body || {};
 
-    // Validate inputs
-    if (!entries || !Array.isArray(entries) || entries.length === 0) {
+    if (consent !== true) {
       return res.status(400).json({
-        error: 'validation_error',
-        message: 'Entries array is required'
+        error: 'consent_required',
+        message: 'You must confirm that all recipients have agreed to receive messages'
       });
     }
 
-    if (!template || typeof template !== 'string') {
-      return res.status(400).json({
-        error: 'validation_error',
-        message: 'Template is required'
-      });
+    if (!Array.isArray(entries) || entries.length === 0) {
+      return res.status(400).json({ error: 'validation_error', message: 'Entries array is required' });
     }
 
-    // Validate template
     const templateValidation = validateTemplate(template);
     if (!templateValidation.valid) {
       return res.status(400).json({
         error: 'validation_error',
-        message: 'Invalid template',
+        message: templateValidation.errors.join(' '),
         details: templateValidation.errors
       });
     }
 
-    // Validate options
-    const jobOptions = {
-      minDelay: parseInt(options?.minDelay) || 5,
-      maxDelay: parseInt(options?.maxDelay) || 15,
-      randomize: options?.randomize !== false, // Default true
-      maxPerHour: parseInt(options?.maxPerHour) || 50,
-      maxPerDay: parseInt(options?.maxPerDay) || 500,
-      saveSession: options?.saveSession === true
-    };
-
-    // Check WhatsApp connection
-    if (!whatsappService.isReady()) {
+    if (!whatsapp.isReady()) {
       return res.status(400).json({
         error: 'whatsapp_not_connected',
-        message: 'WhatsApp is not connected. Please scan QR code first.'
+        message: 'WhatsApp is not connected. Please scan the QR code first.'
       });
     }
 
     // Server-side normalization & deduplication safeguard
-    const minLength = parseInt(process.env.MIN_PHONE_LENGTH || '8', 10);
-    const {
-      entries: normalizedEntries,
-      duplicatesRemoved
-    } = normalizeAndMergeEntries(entries, [], { minLength });
+    const { entries: normalizedEntries, duplicatesRemoved } =
+      normalizeAndMergeEntries(entries, [], mergeOptions());
 
-    if (!normalizedEntries || normalizedEntries.length === 0) {
+    if (normalizedEntries.length === 0) {
       return res.status(400).json({
         error: 'validation_error',
         message: 'No valid entries after normalization and deduplication'
       });
     }
-
-    // Generate job ID
-    const jobId = `job-${uuidv4()}`;
-
-    // Create job in database with deduped total
-    db.createJob(jobId, template, normalizedEntries.length, jobOptions);
-
-    // Update job status to active
-    db.updateJobStatus(jobId, 'active');
-
-    // Add messages to queue
-    await jobQueue.addMessagesToQueue(jobId, normalizedEntries, template, jobOptions);
-
-    logger.info(`Job ${jobId} started with ${normalizedEntries.length} messages (duplicates removed: ${duplicatesRemoved})`);
-
-    res.json({ jobId });
-  } catch (error) {
-    logger.error('Start job error', { error: error.message });
-    res.status(500).json({
-      error: 'internal_error',
-      message: 'Unexpected error starting job',
-      details: error.message
-    });
-  }
-});
-
-/**
- * POST /api/control
- * Control job execution (pause/resume/stop)
- */
-router.post('/control', async (req, res) => {
-  try {
-    const { jobId, action } = req.body;
-
-    if (!jobId || !action) {
-      return res.status(400).json({ error: 'jobId and action are required' });
+    if (normalizedEntries.length > MAX_RECIPIENTS) {
+      return res.status(400).json({
+        error: 'validation_error',
+        message: `Too many recipients. Maximum per job is ${MAX_RECIPIENTS}.`
+      });
     }
 
-    if (!['pause', 'resume', 'stop'].includes(action)) {
-      return res.status(400).json({ error: 'Invalid action. Must be pause, resume, or stop' });
+    const jobOptions = normalizeOptions(options);
+    const jobId = `job-${uuidv4()}`;
+    runner.startJob(jobId, template, normalizedEntries, jobOptions);
+
+    logger.info(`Job ${jobId} started with ${normalizedEntries.length} messages (duplicates removed: ${duplicatesRemoved})`);
+    res.json({ jobId, total: normalizedEntries.length, options: jobOptions });
+  }));
+
+  /**
+   * POST /api/control
+   * Control job execution (pause / resume / stop / retry)
+   */
+  router.post('/control', handle(async (req, res) => {
+    const { jobId, action } = req.body || {};
+
+    if (!jobId || !action) {
+      return res.status(400).json({ error: 'validation_error', message: 'jobId and action are required' });
     }
 
     switch (action) {
       case 'pause':
-        await jobQueue.pauseJob(jobId);
+        runner.pause(jobId);
         break;
       case 'resume':
-        await jobQueue.resumeJob(jobId);
+        runner.resume(jobId);
         break;
       case 'stop':
-        await jobQueue.stopJob(jobId);
+        runner.stop(jobId);
         break;
+      case 'retry':
+        runner.retryFailed(jobId);
+        break;
+      default:
+        return res.status(400).json({
+          error: 'validation_error',
+          message: 'Invalid action. Must be pause, resume, stop or retry'
+        });
     }
 
-    res.json({ success: true, jobId, action });
-  } catch (error) {
-    logger.error('Control job error', { error: error.message });
-    res.status(500).json({ error: error.message });
-  }
-});
+    res.json({ success: true, jobId, action, job: runner.getSummary(jobId) });
+  }));
 
-/**
- * GET /api/status/:jobId
- * Get job status
- */
-router.get('/status/:jobId', (req, res) => {
-  try {
-    const { jobId } = req.params;
-    const job = db.getJob(jobId);
-
-    if (!job) {
-      return res.status(404).json({ error: 'Job not found' });
+  /**
+   * POST /api/retry  { jobId } - retry all failed messages of a job
+   */
+  router.post('/retry', handle(async (req, res) => {
+    const { jobId } = req.body || {};
+    if (!jobId) {
+      return res.status(400).json({ error: 'validation_error', message: 'jobId is required' });
     }
+    const requeued = runner.retryFailed(jobId);
+    res.json({ success: true, jobId, requeued, job: runner.getSummary(jobId) });
+  }));
 
-    const messages = db.getJobMessages(jobId, 1);
-    const currentMessage = messages[0];
+  /**
+   * GET /api/status/:jobId
+   */
+  router.get('/status/:jobId', handle(async (req, res) => {
+    const summary = runner.getSummary(req.params.jobId);
+    if (!summary) {
+      return res.status(404).json({ error: 'not_found', message: 'Job not found' });
+    }
+    res.json(summary);
+  }));
 
-    res.json({
-      jobId: job.id,
-      status: job.status,
-      sent: job.sent || 0,
-      failed: job.failed || 0,
-      total: job.total,
-      currentNumber: currentMessage ? currentMessage.number : null,
-      createdAt: job.created_at,
-      updatedAt: job.updated_at
+  /**
+   * GET /api/jobs - recent jobs with summaries
+   */
+  router.get('/jobs', handle(async (req, res) => {
+    const limit = Math.min(100, parseInt(req.query.limit, 10) || 20);
+    const jobs = db.listJobs(limit).map((job) => runner.getSummary(job.id));
+    res.json({ jobs });
+  }));
+
+  /**
+   * GET /api/jobs/:jobId/recipients?status=failed
+   */
+  router.get('/jobs/:jobId/recipients', handle(async (req, res) => {
+    if (!db.getJob(req.params.jobId)) {
+      return res.status(404).json({ error: 'not_found', message: 'Job not found' });
+    }
+    const recipients = db.getJobRecipients(req.params.jobId, {
+      status: req.query.status || undefined,
+      limit: Math.min(5000, parseInt(req.query.limit, 10) || 1000),
+      offset: parseInt(req.query.offset, 10) || 0
     });
-  } catch (error) {
-    logger.error('Get status error', { error: error.message });
-    res.status(500).json({ error: error.message });
-  }
-});
+    res.json({ recipients });
+  }));
 
-/**
- * GET /api/qr
- * Get current QR code
- */
-router.get('/qr', (req, res) => {
-  try {
-    const qr = whatsappService.getQR();
-    if (!qr) {
-      return res.status(404).json({ error: 'No QR code available. Please wait for QR generation.' });
+  /**
+   * GET /api/jobs/:jobId/export - CSV report of every recipient
+   */
+  router.get('/jobs/:jobId/export', handle(async (req, res) => {
+    const job = db.getJob(req.params.jobId);
+    if (!job) {
+      return res.status(404).json({ error: 'not_found', message: 'Job not found' });
     }
-    res.json(qr);
-  } catch (error) {
-    logger.error('Get QR error', { error: error.message });
-    res.status(500).json({ error: error.message });
-  }
-});
+    const rows = db.getJobRecipients(job.id, { limit: 100000 });
+    const header = ['number', 'name', 'status', 'attempts', 'sent_at', 'error', 'message'];
+    const lines = [header.join(',')].concat(rows.map((r) => [
+      r.number,
+      r.name,
+      r.status,
+      r.attempts,
+      r.sent_at ? new Date(r.sent_at).toISOString() : '',
+      r.error,
+      r.message
+    ].map(csvEscape).join(',')));
 
-/**
- * GET /api/logs
- * Get logs for a job
- */
-router.get('/logs', (req, res) => {
-  try {
-    const { jobId, limit = 100 } = req.query;
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${job.id}-report.csv"`);
+    res.send('﻿' + lines.join('\r\n'));
+  }));
+
+  /**
+   * GET /api/logs?jobId=...&limit=100 - recipients and errors for a job
+   */
+  router.get('/logs', handle(async (req, res) => {
+    const { jobId } = req.query;
+    const limit = Math.min(1000, parseInt(req.query.limit, 10) || 100);
 
     if (!jobId) {
-      return res.status(400).json({ error: 'jobId is required' });
+      return res.status(400).json({ error: 'validation_error', message: 'jobId is required' });
     }
 
-    const messages = db.getJobMessages(jobId, parseInt(limit));
-    const errors = db.getJobErrors(jobId, parseInt(limit));
+    const messages = db.getJobRecipients(jobId, { limit });
+    const errors = db.getJobErrors(jobId, limit);
+    res.json({ messages, errors, total: messages.length + errors.length });
+  }));
 
-    res.json({
-      messages,
-      errors,
-      total: messages.length + errors.length
-    });
-  } catch (error) {
-    logger.error('Get logs error', { error: error.message });
-    res.status(500).json({ error: error.message });
-  }
-});
+  /**
+   * GET /api/qr - current QR code (404 if none)
+   */
+  router.get('/qr', handle(async (req, res) => {
+    const qr = whatsapp.getQR();
+    if (!qr) {
+      return res.status(404).json({ error: 'not_found', message: 'No QR code available right now' });
+    }
+    res.json(qr);
+  }));
 
-module.exports = router;
+  /**
+   * GET /api/whatsapp/status
+   */
+  router.get('/whatsapp/status', handle(async (req, res) => {
+    res.json(whatsapp.getStatus());
+  }));
 
+  /**
+   * POST /api/whatsapp/logout - unlink this device and show a new QR code
+   */
+  router.post('/whatsapp/logout', handle(async (req, res) => {
+    await whatsapp.logout();
+    res.json({ success: true });
+  }));
+
+  return router;
+}
+
+module.exports = { createRouter, normalizeOptions, DEFAULT_TEMPLATE };

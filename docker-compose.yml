@@ -1,41 +1,27 @@
-version: '3.8'
-
 services:
-  redis:
-    image: redis:7-alpine
-    container_name: wa-redis
-    ports:
-      - "6379:6379"
-    volumes:
-      - redis-data:/data
-    command: redis-server --appendonly yes
-    networks:
-      - wa-network
-    restart: unless-stopped
-
   backend:
     build:
       context: ./server
       dockerfile: Dockerfile
     container_name: wa-backend
+    # Only reachable from this machine
     ports:
-      - "3001:3001"
+      - "127.0.0.1:3001:3001"
     environment:
       - NODE_ENV=production
+      - HOST=0.0.0.0
       - PORT=3001
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
       - DB_PATH=/app/data/wa_sender.db
       - WA_SESSION_PATH=/app/data/wa_session
+      - WA_SESSION_SAVE_ENABLED=true
       - LOG_FILE=/app/logs/wa_sender_log.jsonl
       - FRONTEND_URL=http://localhost:5173
+      - DEFAULT_COUNTRY_CODE=${DEFAULT_COUNTRY_CODE:-}
     volumes:
       - ./server/data:/app/data
       - ./server/logs:/app/logs
-    depends_on:
-      - redis
-    networks:
-      - wa-network
+    # Chromium needs more shared memory than Docker's 64MB default
+    shm_size: "1gb"
     restart: unless-stopped
 
   frontend:
@@ -44,20 +30,7 @@ services:
       dockerfile: Dockerfile
     container_name: wa-frontend
     ports:
-      - "5173:5173"
-    environment:
-      - VITE_API_URL=http://localhost:3001
-      - VITE_WS_URL=ws://localhost:3001
+      - "127.0.0.1:5173:5173"
     depends_on:
       - backend
-    networks:
-      - wa-network
     restart: unless-stopped
-
-volumes:
-  redis-data:
-
-networks:
-  wa-network:
-    driver: bridge
-

@@ -1,209 +1,81 @@
 # Quick Setup Guide
 
-## Prerequisites
+## 1. Install Node.js
 
-- Node.js >= 18
-- Docker and Docker Compose (optional, for containerized setup)
-- Redis (or use Docker Compose)
-
-## Option 1: Docker Setup (Easiest)
-
-1. **Clone the repository** (if applicable) or navigate to the project directory
-
-2. **Copy environment file:**
-   ```bash
-   cp .env.example .env
-   ```
-
-3. **Start all services:**
-   ```bash
-   docker-compose up -d
-   ```
-
-4. **Access the application:**
-   - Frontend: http://localhost:5173
-   - Backend API: http://localhost:3001
-
-5. **View logs:**
-   ```bash
-   docker-compose logs -f
-   ```
-
-## Option 2: Local Development Setup
-
-### Step 1: Install Dependencies
+Install **Node.js 22 LTS** (or 20.19+) from https://nodejs.org, then check it in a new terminal:
 
 ```bash
-# Install root dependencies (if using workspaces)
-npm install
+node -v
+npm -v
+```
 
-# Install server dependencies
-cd server
-npm install
+No Redis or database server is needed: the app uses an embedded SQLite file.
 
-# Install client dependencies
-cd ../client
+## 2. Install dependencies
+
+From the project root:
+
+```bash
 npm install
 ```
 
-### Step 2: Set Up Redis
+This installs both `client/` and `server/` (npm workspaces) and downloads a Chromium build that WhatsApp Web runs in.
 
-**Option A: Using Docker (Recommended)**
+## 3. Configure (optional)
+
 ```bash
-docker run -d -p 6379:6379 --name redis redis:7-alpine
+cp .env.example server/.env          # Windows (cmd): copy .env.example server\.env
 ```
 
-**Option B: Install Redis Locally**
-- Windows: Download from https://redis.io/download
-- macOS: `brew install redis` then `brew services start redis`
-- Linux: `sudo apt-get install redis-server` then `sudo systemctl start redis`
+Useful settings:
 
-### Step 3: Configure Environment
+- `DEFAULT_COUNTRY_CODE=91`: lets you paste 10-digit national numbers (example: India)
+- `WA_SESSION_SAVE_ENABLED=false`: requires a QR scan on every start
 
-```bash
-# Copy environment file
-cp .env.example server/.env
-
-# Edit server/.env with your settings (optional)
-```
-
-### Step 4: Initialize Database
-
-The database will be created automatically on first run. Ensure the `data/` directory exists:
+## 4. Run
 
 ```bash
-mkdir -p server/data server/logs
-```
-
-### Step 5: Start Development Servers
-
-**Terminal 1 - Backend:**
-```bash
-cd server
 npm run dev
 ```
-
-**Terminal 2 - Frontend:**
-```bash
-cd client
-npm run dev
-```
-
-### Step 6: Access Application
 
 - Frontend: http://localhost:5173
 - Backend API: http://localhost:3001
 
-## First Time Setup - WhatsApp Connection
+Or as one process: `npm start`, then open http://localhost:3001.
 
-1. **Start the application** (Docker or local)
+## 5. Link WhatsApp
 
-2. **Open the frontend** in your browser (http://localhost:5173)
+1. Open the frontend. A QR code modal appears after 10–30 seconds.
+2. On your phone, open WhatsApp → **Settings → Linked devices → Link a device**.
+3. Scan the QR code. The status turns green ("Connected") and shows your number.
 
-3. **A QR code modal will appear** automatically
+With session saving on (the default), you stay linked across restarts.
 
-4. **On your phone:**
-   - Open WhatsApp
-   - Go to Settings → Linked Devices
-   - Tap "Link a Device"
-   - Scan the QR code shown in the browser
+## 6. Send a campaign
 
-5. **Wait for connection** - The status will change to "Connected" when successful
+1. **Recipients:** paste lines like `919876543210,John Doe` and/or upload a CSV (see `sample_data.csv`).
+2. Click **Validate Recipients** and check the counts (duplicates, invalid numbers, already-messaged).
+3. **Message:** write the template with `{{name}}` / `{{number}}` and check the live preview.
+4. **Options:** delays and hourly/daily limits (the defaults are sensible).
+5. Tick the **consent** box and click **Start Sending**.
+6. Watch progress on the right. You can **Pause**, **Resume**, **Stop**, **Retry failed**, and **Download report (CSV)**.
 
-6. **You're ready to send messages!**
+## Testing
 
-## Testing the Application
-
-1. **Prepare your data:**
-   - Option A: Paste numbers in the text area:
-     ```
-     1234567890,John Doe
-     0987654321,Jane Smith
-     ```
-   - Option B: Upload a CSV file (see `sample_data.csv`)
-
-2. **Enter a message template:**
-   ```
-   Hello {{name}}! Your number is {{number}}.
-   ```
-
-3. **Click "Validate Input"** to see a preview
-
-4. **Configure sending options:**
-   - Set delays (min/max seconds between messages)
-   - Set rate limits (max per hour/day)
-   - Enable/disable randomization
-
-5. **Accept the consent checkbox**
-
-6. **Click "Start Sending"**
-
-7. **Monitor progress** in the right panel
-
-## Troubleshooting
-
-### QR Code Not Appearing
-
-- Check browser console for errors
-- Verify backend is running and accessible
-- Check backend logs for WhatsApp client errors
-- Try refreshing the page
-
-### Messages Not Sending
-
-- Ensure WhatsApp is connected (green status indicator)
-- Check rate limits haven't been exceeded
-- Review error logs in the UI
-- Verify phone numbers are in international format (with country code, no + or 0 prefix)
-
-### Redis Connection Errors
-
-- Verify Redis is running: `docker ps` or `redis-cli ping`
-- Check Redis host/port in `.env`
-- For Docker setup, ensure Redis service is up: `docker-compose ps`
-
-### Port Already in Use
-
-- Change ports in `.env` and `docker-compose.yml`
-- Kill process using the port (see README.md for commands)
-
-## Stopping the Application
-
-**Docker:**
 ```bash
-docker-compose down
+npm test
 ```
 
-**Local:**
-- Press `Ctrl+C` in each terminal running the servers
-- Stop Redis if running locally
+## Docker (alternative)
 
-## Production Deployment
+```bash
+docker compose up -d --build
+docker compose logs -f backend      # see the QR/connection logs
+docker compose down
+```
 
-For production deployment:
+## Stopping
 
-1. **Build the frontend:**
-   ```bash
-   cd client
-   npm run build
-   ```
+Press `Ctrl+C` in the terminal running `npm run dev`. Jobs that were in progress continue automatically the next time you start the server.
 
-2. **Set production environment variables**
-
-3. **Use a process manager** like PM2 for the backend:
-   ```bash
-   npm install -g pm2
-   cd server
-   pm2 start src/index.js --name wa-bulk-server
-   ```
-
-4. **Use a reverse proxy** like Nginx for the frontend
-
-5. **Ensure Redis is running** and accessible
-
-6. **Set up proper logging** and monitoring
-
----
-
-For more details, see the main [README.md](README.md) file.
-
+See [README.md](README.md) for the API reference and troubleshooting.

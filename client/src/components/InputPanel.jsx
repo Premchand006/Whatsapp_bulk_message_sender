@@ -1,405 +1,315 @@
-import { useState, useRef } from 'react';
-import axios from 'axios';
+import { useState, useRef, useMemo } from 'react';
+import { api, errorMessage, renderTemplate, templateErrors } from '../api';
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001';
+const DEFAULT_TEMPLATE = 'Hello {{name}}! Your number is {{number}}.';
+
+const DEFAULT_OPTIONS = {
+  minDelay: 5,
+  maxDelay: 15,
+  randomize: true,
+  maxPerHour: 50,
+  maxPerDay: 500,
+  skipPreviouslySent: true
+};
+
+function NumberField({ label, value, onChange, min = 1, max, hint }) {
+  return (
+    <div>
+      <label className="block text-sm text-gray-700 mb-1">{label}</label>
+      <input
+        type="number"
+        value={value}
+        min={min}
+        max={max}
+        onChange={(e) => onChange(e.target.value === '' ? '' : Number(e.target.value))}
+        className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+      />
+      {hint && <p className="text-xs text-gray-500 mt-1">{hint}</p>}
+    </div>
+  );
+}
 
 function InputPanel({ onJobStart, isConnected }) {
   const [rawText, setRawText] = useState('');
-  const [template, setTemplate] = useState('Hello {{name}}! Your number is {{number}}.');
-  const [preview, setPreview] = useState([]);
-  const [totalEntries, setTotalEntries] = useState(0);
-  const [sourceCounts, setSourceCounts] = useState({ text: 0, csv: 0 });
-  const [duplicatesRemoved, setDuplicatesRemoved] = useState(0);
+  const [fileName, setFileName] = useState('');
+  const [template, setTemplate] = useState(DEFAULT_TEMPLATE);
+  const [validation, setValidation] = useState(null);
+  const [isStale, setIsStale] = useState(false);
   const [isValidating, setIsValidating] = useState(false);
-  const [validationError, setValidationError] = useState('');
-  const [options, setOptions] = useState({
-    minDelay: 5,
-    maxDelay: 15,
-    randomize: true,
-    maxPerHour: 50,
-    maxPerDay: 500,
-    saveSession: false
-  });
+  const [isStarting, setIsStarting] = useState(false);
+  const [error, setError] = useState('');
+  const [options, setOptions] = useState(DEFAULT_OPTIONS);
   const [consent, setConsent] = useState(false);
-  const [currentJobId, setCurrentJobId] = useState(null);
-  const [jobStatus, setJobStatus] = useState('idle'); // idle, running, paused, stopped
   const fileInputRef = useRef(null);
   const uploadedFileRef = useRef(null);
 
-  const handleTextChange = (e) => {
-    setRawText(e.target.value);
+  const tplErrors = useMemo(() => templateErrors(template), [template]);
+  const sample = validation?.entries?.[0] || { name: 'John Doe', number: '919876543210' };
+  const livePreview = renderTemplate(template, sample);
+
+  const optionErrors = [];
+  if (!(options.minDelay >= 2)) optionErrors.push('Min delay must be at least 2 seconds');
+  if (!(options.maxDelay >= options.minDelay)) optionErrors.push('Max delay must be greater than or equal to min delay');
+  if (!(options.maxPerHour >= 1)) optionErrors.push('Max/hour must be at least 1');
+  if (!(options.maxPerDay >= 1)) optionErrors.push('Max/day must be at least 1');
+
+  const markStale = () => {
+    if (validation) setIsStale(true);
   };
 
   const handleFileUpload = (e) => {
-    const file = e.target.files[0];
-    uploadedFileRef.current = file || null;
+    const file = e.target.files[0] || null;
+    uploadedFileRef.current = file;
+    setFileName(file ? file.name : '');
+    markStale();
+  };
+
+  const clearFile = () => {
+    uploadedFileRef.current = null;
+    setFileName('');
+    if (fileInputRef.current) fileInputRef.current.value = '';
+    markStale();
   };
 
   const handleValidate = async () => {
-    const hasText = rawText && rawText.trim().length > 0;
+    const hasText = rawText.trim().length > 0;
     const hasFile = !!uploadedFileRef.current;
 
     if (!hasText && !hasFile) {
-      setValidationError('Please provide text input, CSV upload, or both.');
+      setError('Paste phone numbers, upload a CSV file, or both.');
       return;
     }
 
     setIsValidating(true);
-    setValidationError('');
+    setError('');
 
     try {
-      let response;
+      const formData = new FormData();
+      if (hasFile) formData.append('csvFile', uploadedFileRef.current);
+      if (hasText) formData.append('rawText', rawText);
+      formData.append('template', template);
 
-      if (hasFile) {
-        // Use multipart/form-data when CSV is present (and optionally text)
-        const formData = new FormData();
-        formData.append('csvFile', uploadedFileRef.current);
-        if (hasText) {
-          formData.append('rawText', rawText);
-        }
-        formData.append('template', template);
-
-        response = await axios.post(`${API_URL}/api/validate`, formData, {
-          headers: {
-            'Content-Type': 'multipart/form-data'
-          }
-        });
-      } else {
-        // JSON-only request for pure text validation
-        response = await axios.post(
-          `${API_URL}/api/validate`,
-          {
-            rawText,
-            template
-          },
-          {
-            headers: {
-              'Content-Type': 'application/json'
-            }
-          }
-        );
-      }
-
-      const data = response.data;
-      setPreview(data.preview || []);
-      setTotalEntries(data.total || (data.entries ? data.entries.length : 0));
-      setSourceCounts(data.sourceCounts || { text: 0, csv: 0 });
-      setDuplicatesRemoved(data.duplicatesRemoved || 0);
-    } catch (error) {
-      console.error('Validation error', error);
-      const message =
-        error.response?.data?.message ||
-        error.response?.data?.error ||
-        error.message ||
-        'Unknown error during validation';
-      setValidationError(message);
+      const { data } = await api.post('/api/validate', formData);
+      setValidation(data);
+      setIsStale(false);
+    } catch (err) {
+      setValidation(null);
+      setError(errorMessage(err, 'Validation failed'));
     } finally {
       setIsValidating(false);
     }
   };
 
   const handleStart = async () => {
-    if (!consent) {
-      alert('Please accept the consent checkbox to proceed');
+    setError('');
+    if (!validation || isStale) {
+      setError('Please validate your recipients first.');
+      return;
+    }
+    const total = validation.total;
+    const estimateMin = Math.ceil((total * ((options.minDelay + options.maxDelay) / 2)) / 60);
+    if (!window.confirm(
+      `Send this message to ${total} recipient(s)?\n\n` +
+      `Estimated time: about ${estimateMin} minute(s) (longer if hourly/daily limits are reached).`
+    )) {
       return;
     }
 
-    if (!isConnected) {
-      alert('WhatsApp is not connected. Please scan the QR code first.');
-      return;
-    }
-
-    if (totalEntries === 0) {
-      alert('Please validate your input first');
-      return;
-    }
-
-    // The backend will perform final normalization and deduplication again.
-    // We only need to send minimal data from the validated set.
-    // When both CSV and text were used, the /api/validate response already
-    // returned the merged, deduped entries list – reuse it if available.
-
-    let entries = [];
-    if (preview.length > 0 && sourceCounts) {
-      // Prefer using the full entries list from last validation if returned
-      // NOTE: We don't currently store the full list in state; for now, we
-      //       reconstruct from rawText only and rely on backend dedup safeguards.
-    }
-
-    // Fallback: parse entries from rawText; CSV-only scenarios will still be
-    // protected server-side by normalizeAndMergeEntries + sent_numbers checks.
-    if (rawText.trim()) {
-      const lines = rawText
-        .split('\n')
-        .map((line) => line.trim())
-        .filter((line) => {
-          // Skip header lines
-          return line && !line.toLowerCase().includes('number') && !line.toLowerCase().includes('name');
-        });
-
-      entries = lines
-        .map((line) => {
-          const parts = line.split(',').map((p) => p.trim());
-          const number = parts[0] ? parts[0].replace(/\D/g, '') : '';
-          const name = parts[1] || number;
-          return { number, name };
-        })
-        .filter((e) => e.number && e.number.length >= 8);
-    }
-
-    if (entries.length === 0) {
-      alert('No valid entries found. Please check your input.');
-      return;
-    }
-
+    setIsStarting(true);
     try {
-      const response = await axios.post(`${API_URL}/api/start`, {
-        entries,
+      const { data } = await api.post('/api/start', {
+        entries: validation.entries,
         template,
-        options
+        options,
+        consent
       });
-      
-      const jobId = response.data.jobId;
-      setCurrentJobId(jobId);
-      setJobStatus('running');
-      onJobStart(jobId);
-    } catch (error) {
-      alert('Error starting job: ' + (error.response?.data?.error || error.message));
+      onJobStart(data.jobId, null);
+    } catch (err) {
+      setError(errorMessage(err, 'Failed to start sending'));
+    } finally {
+      setIsStarting(false);
     }
   };
 
-  const handleControl = async (action) => {
-    if (!currentJobId) {
-      alert('No active job');
-      return;
-    }
+  const canStart = validation && !isStale && consent && isConnected && tplErrors.length === 0 &&
+    optionErrors.length === 0 && !isStarting;
 
-    try {
-      await axios.post(`${API_URL}/api/control`, {
-        jobId: currentJobId,
-        action
-      });
-      setJobStatus(action === 'stop' ? 'stopped' : action);
-    } catch (error) {
-      alert('Error controlling job: ' + (error.response?.data?.error || error.message));
-    }
-  };
+  let startHint = '';
+  if (!isConnected) startHint = 'Connect WhatsApp (scan the QR code) to start sending.';
+  else if (!validation) startHint = 'Validate your recipients first.';
+  else if (isStale) startHint = 'Recipients changed - validate again.';
+  else if (!consent) startHint = 'Confirm the consent checkbox.';
 
   return (
     <div className="space-y-6">
-      <h2 className="text-2xl font-bold text-gray-900">Input & Configuration</h2>
+      <h2 className="text-2xl font-bold text-gray-900">Recipients & Message</h2>
 
-      {/* Text Input */}
-      <div>
-        <label className="block text-sm font-medium text-gray-700 mb-2">
-          Paste phone numbers and names (format: number,name)
-        </label>
-        <textarea
-          value={rawText}
-          onChange={handleTextChange}
-          placeholder="1234567890,John Doe&#10;0987654321,Jane Smith"
-          className="w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-          rows={6}
-        />
-      </div>
-
-      {/* CSV Upload */}
-      <div>
-        <label className="block text-sm font-medium text-gray-700 mb-2">
-          Or upload CSV file (number,name)
-        </label>
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".csv"
-          onChange={handleFileUpload}
-          className="block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-md file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100"
-        />
-      </div>
-
-      {/* Validate Button */}
-      <button
-        onClick={handleValidate}
-        disabled={isValidating}
-        className="w-full px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 disabled:bg-gray-400 disabled:cursor-not-allowed"
-      >
-        {isValidating ? 'Validating...' : 'Validate Input'}
-      </button>
-
-      {/* Validation Error */}
-      {validationError && (
-        <div className="mt-2 text-sm text-red-600">
-          {validationError}
-        </div>
-      )}
-
-      {/* Preview & Dedup Summary */}
-      {(preview.length > 0 || totalEntries > 0) && (
-        <div className="bg-gray-50 p-4 rounded-md space-y-2">
-          <p className="text-sm font-medium text-gray-700">
-            Preview ({totalEntries} unique entries after merge & deduplication):
+      {/* 1. Recipients */}
+      <section className="space-y-4">
+        <h3 className="font-semibold text-gray-800">1. Recipients</h3>
+        <div>
+          <label className="block text-sm font-medium text-gray-700 mb-2">
+            Paste phone numbers and names (one per line: <code>number,name</code>)
+          </label>
+          <textarea
+            value={rawText}
+            onChange={(e) => { setRawText(e.target.value); markStale(); }}
+            placeholder={'919876543210,John Doe\n447700900123,Jane Smith'}
+            className="w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm font-mono text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+            rows={6}
+          />
+          <p className="text-xs text-gray-500 mt-1">
+            Use international format with country code (e.g. 91 for India, 1 for US). Spaces, dashes and + are ignored.
           </p>
+        </div>
 
-          <div className="text-xs text-gray-600 space-y-1">
-            <div>
-              <span className="font-semibold">Source counts:</span>{' '}
-              Text = {sourceCounts.text || 0}, CSV = {sourceCounts.csv || 0}
-            </div>
-            <div>
-              <span className="font-semibold">Deduplication:</span>{' '}
-              {duplicatesRemoved} entries removed due to duplicate phone numbers.
-            </div>
+        <div>
+          <label className="block text-sm font-medium text-gray-700 mb-2">
+            And/or upload a CSV file (columns: <code>number,name</code>)
+          </label>
+          <div className="flex items-center gap-2">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".csv,text/csv"
+              onChange={handleFileUpload}
+              className="block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-md file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100"
+            />
+            {fileName && (
+              <button onClick={clearFile} className="text-sm text-gray-600 hover:text-red-600 whitespace-nowrap">
+                Remove
+              </button>
+            )}
           </div>
+        </div>
 
-          {preview.length > 0 && (
-            <div className="space-y-1 mt-2">
-              {preview.map((item, idx) => (
-                <div key={idx} className="text-sm text-gray-600">
-                  <span className="font-medium">{item.number}</span> - {item.name}
-                  <div className="text-xs text-gray-500 mt-1 ml-4">
-                    {item.exampleMessage}
-                  </div>
+        <button
+          onClick={handleValidate}
+          disabled={isValidating}
+          className="w-full px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 disabled:bg-gray-400 disabled:cursor-not-allowed"
+        >
+          {isValidating ? 'Validating...' : 'Validate Recipients'}
+        </button>
+
+        {validation && (
+          <div className={`p-4 rounded-md space-y-2 border ${isStale ? 'bg-gray-50 border-amber-300' : 'bg-green-50 border-green-200'}`}>
+            {isStale && <p className="text-sm text-amber-700 font-medium">Input changed - validate again before sending.</p>}
+            <p className="text-sm font-medium text-gray-800">
+              {validation.total} unique recipient(s) ready
+            </p>
+            <ul className="text-xs text-gray-600 space-y-1">
+              <li>From text: {validation.sourceCounts?.text || 0} &middot; From CSV: {validation.sourceCounts?.csv || 0}</li>
+              <li>Duplicates removed: {validation.duplicatesRemoved || 0}</li>
+              {validation.invalidRemoved > 0 && (
+                <li className="text-red-600">
+                  Invalid numbers ignored: {validation.invalidRemoved}
+                  {validation.invalidSamples?.length > 0 && ` (e.g. ${validation.invalidSamples.join(', ')})`}
+                </li>
+              )}
+              {validation.alreadyMessaged > 0 && (
+                <li className="text-amber-700">
+                  {validation.alreadyMessaged} number(s) were already messaged in an earlier job
+                  {options.skipPreviouslySent ? ' and will be skipped.' : '.'}
+                </li>
+              )}
+            </ul>
+            <div className="max-h-40 overflow-y-auto text-sm border-t border-gray-200 pt-2">
+              {validation.entries.slice(0, 50).map((e) => (
+                <div key={e.number} className="flex justify-between text-gray-700">
+                  <span className="font-mono">{e.number}</span>
+                  <span className="truncate ml-4">{e.name}</span>
                 </div>
               ))}
+              {validation.entries.length > 50 && (
+                <div className="text-xs text-gray-500 mt-1">...and {validation.entries.length - 50} more</div>
+              )}
             </div>
-          )}
-        </div>
-      )}
+          </div>
+        )}
+      </section>
 
-      {/* Template Input */}
-      <div>
-        <label className="block text-sm font-medium text-gray-700 mb-2">
-          Message Template (use {'{{name}}'} and {'{{number}}'} placeholders)
+      {/* 2. Message */}
+      <section className="space-y-2 border-t pt-4">
+        <h3 className="font-semibold text-gray-800">2. Message</h3>
+        <label className="block text-sm font-medium text-gray-700">
+          Template - use {'{{name}}'} and {'{{number}}'} placeholders
         </label>
         <textarea
           value={template}
           onChange={(e) => setTemplate(e.target.value)}
-          className="w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+          className="w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
           rows={4}
+          maxLength={4000}
         />
-      </div>
-
-      {/* Options */}
-      <div className="space-y-4 border-t pt-4">
-        <h3 className="font-medium text-gray-900">Sending Options</h3>
-        
-        <div className="grid grid-cols-2 gap-4">
-          <div>
-            <label className="block text-sm text-gray-700 mb-1">Min Delay (sec)</label>
-            <input
-              type="number"
-              value={options.minDelay}
-              onChange={(e) => setOptions({ ...options, minDelay: parseInt(e.target.value) || 5 })}
-              className="w-full px-3 py-2 border border-gray-300 rounded-md"
-              min="1"
-            />
-          </div>
-          <div>
-            <label className="block text-sm text-gray-700 mb-1">Max Delay (sec)</label>
-            <input
-              type="number"
-              value={options.maxDelay}
-              onChange={(e) => setOptions({ ...options, maxDelay: parseInt(e.target.value) || 15 })}
-              className="w-full px-3 py-2 border border-gray-300 rounded-md"
-              min="1"
-            />
-          </div>
+        <div className="flex justify-between text-xs text-gray-500">
+          <span>
+            <button type="button" className="text-blue-600 hover:underline mr-3" onClick={() => setTemplate((t) => t + '{{name}}')}>+ name</button>
+            <button type="button" className="text-blue-600 hover:underline" onClick={() => setTemplate((t) => t + '{{number}}')}>+ number</button>
+          </span>
+          <span>{template.length}/4000</span>
         </div>
-
-        <div className="flex items-center">
-          <input
-            type="checkbox"
-            checked={options.randomize}
-            onChange={(e) => setOptions({ ...options, randomize: e.target.checked })}
-            className="mr-2"
-          />
-          <label className="text-sm text-gray-700">Randomize delay</label>
+        {tplErrors.map((e) => <p key={e} className="text-sm text-red-600">{e}</p>)}
+        <div className="bg-[#e7ffdb] border border-green-200 rounded-lg p-3">
+          <p className="text-xs text-gray-500 mb-1">Preview for {sample.name}:</p>
+          <p className="text-sm text-gray-900 whitespace-pre-wrap break-words">{livePreview}</p>
         </div>
+      </section>
+
+      {/* 3. Options */}
+      <section className="space-y-4 border-t pt-4">
+        <h3 className="font-semibold text-gray-800">3. Sending options</h3>
 
         <div className="grid grid-cols-2 gap-4">
-          <div>
-            <label className="block text-sm text-gray-700 mb-1">Max/Hour</label>
-            <input
-              type="number"
-              value={options.maxPerHour}
-              onChange={(e) => setOptions({ ...options, maxPerHour: parseInt(e.target.value) || 50 })}
-              className="w-full px-3 py-2 border border-gray-300 rounded-md"
-              min="1"
-            />
-          </div>
-          <div>
-            <label className="block text-sm text-gray-700 mb-1">Max/Day</label>
-            <input
-              type="number"
-              value={options.maxPerDay}
-              onChange={(e) => setOptions({ ...options, maxPerDay: parseInt(e.target.value) || 500 })}
-              className="w-full px-3 py-2 border border-gray-300 rounded-md"
-              min="1"
-            />
-          </div>
+          <NumberField label="Min delay (sec)" value={options.minDelay} min={2}
+            onChange={(v) => setOptions({ ...options, minDelay: v })} />
+          <NumberField label="Max delay (sec)" value={options.maxDelay} min={2}
+            onChange={(v) => setOptions({ ...options, maxDelay: v })} />
+          <NumberField label="Max messages / hour" value={options.maxPerHour} max={200}
+            onChange={(v) => setOptions({ ...options, maxPerHour: v })} />
+          <NumberField label="Max messages / day" value={options.maxPerDay} max={1000}
+            onChange={(v) => setOptions({ ...options, maxPerDay: v })} />
         </div>
 
-        <div className="flex items-center">
-          <input
-            type="checkbox"
-            checked={options.saveSession}
-            onChange={(e) => setOptions({ ...options, saveSession: e.target.checked })}
-            className="mr-2"
-          />
-          <label className="text-sm text-gray-700">Save WhatsApp session</label>
-        </div>
-      </div>
-
-      {/* Consent */}
-      <div className="flex items-start">
-        <input
-          type="checkbox"
-          checked={consent}
-          onChange={(e) => setConsent(e.target.checked)}
-          className="mt-1 mr-2"
-          required
-        />
-        <label className="text-sm text-gray-700">
-          I understand and agree to use this tool responsibly. I will not send unsolicited messages.
+        <label className="flex items-center text-sm text-gray-700">
+          <input type="checkbox" className="mr-2" checked={options.randomize}
+            onChange={(e) => setOptions({ ...options, randomize: e.target.checked })} />
+          Randomize delay between min and max (recommended)
         </label>
-      </div>
 
-      {/* Control Buttons */}
-      <div className="grid grid-cols-2 gap-2">
+        <label className="flex items-center text-sm text-gray-700">
+          <input type="checkbox" className="mr-2" checked={options.skipPreviouslySent}
+            onChange={(e) => setOptions({ ...options, skipPreviouslySent: e.target.checked })} />
+          Skip numbers already messaged in earlier jobs
+        </label>
+
+        {optionErrors.map((e) => <p key={e} className="text-sm text-red-600">{e}</p>)}
+        <p className="text-xs text-gray-500">
+          Limits apply across all jobs. Conservative limits reduce the risk of your WhatsApp account being restricted.
+        </p>
+      </section>
+
+      {/* 4. Consent & start */}
+      <section className="space-y-4 border-t pt-4">
+        <label className="flex items-start text-sm text-gray-700">
+          <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} className="mt-1 mr-2" />
+          I confirm every recipient has agreed to receive messages from me, and I will not use this tool to send spam or unsolicited messages.
+        </label>
+
+        {error && (
+          <div className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-md px-3 py-2">{error}</div>
+        )}
+
         <button
           onClick={handleStart}
-          disabled={!consent || !isConnected || jobStatus === 'running'}
-          className="px-4 py-2 bg-green-600 text-white rounded-md hover:bg-green-700 disabled:bg-gray-400 disabled:cursor-not-allowed"
+          disabled={!canStart}
+          className="w-full px-4 py-3 bg-green-600 text-white font-semibold rounded-md hover:bg-green-700 disabled:bg-gray-400 disabled:cursor-not-allowed"
         >
-          Start Sending
+          {isStarting ? 'Starting...' : `Start Sending${validation && !isStale ? ` to ${validation.total}` : ''}`}
         </button>
-        
-        {jobStatus === 'running' && (
-          <>
-            <button
-              onClick={() => handleControl('pause')}
-              className="px-4 py-2 bg-yellow-600 text-white rounded-md hover:bg-yellow-700"
-            >
-              Pause
-            </button>
-            <button
-              onClick={() => handleControl('resume')}
-              className="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700"
-            >
-              Resume
-            </button>
-            <button
-              onClick={() => handleControl('stop')}
-              className="px-4 py-2 bg-red-600 text-white rounded-md hover:bg-red-700"
-            >
-              Stop
-            </button>
-          </>
-        )}
-      </div>
+        {startHint && <p className="text-xs text-gray-500 text-center">{startHint}</p>}
+      </section>
     </div>
   );
 }
 
 export default InputPanel;
-
