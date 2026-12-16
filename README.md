@@ -7,6 +7,7 @@
 ![whatsapp-web.js](https://img.shields.io/badge/whatsapp--web.js-1.34-25D366?logo=whatsapp&logoColor=white)
 ![SQLite](https://img.shields.io/badge/SQLite-local-003B57?logo=sqlite&logoColor=white)
 ![Tests](https://img.shields.io/badge/tests-62_passing-brightgreen)
+![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
 
 ![WhatsApp bulk message sender: recipients, message template and live sending progress](docs/screenshot.png)
 
@@ -201,4 +202,6 @@ The tests cover the parsers, phone normalization, the template engine, and the A
 
 ## 📝 License
 
-For educational and legitimate personal or business use only. Users are responsible for complying with WhatsApp's Terms of Service and applicable laws (e.g. anti-spam and data-protection regulations).
+Released under the [MIT License](LICENSE).
+
+This project is not affiliated with or endorsed by WhatsApp or Meta. Users are responsible for complying with WhatsApp's Terms of Service and applicable laws (e.g. anti-spam and data-protection regulations). Only message people who have opted in.

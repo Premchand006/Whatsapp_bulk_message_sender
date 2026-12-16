@@ -16,11 +16,11 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/Premchand006/Whatsapp_bulk_message_sender.git"
+    "url": "https://github.com/Premchand006/whatsapp-bulk-message-sender.git"
   },
-  "homepage": "https://github.com/Premchand006/Whatsapp_bulk_message_sender#readme",
+  "homepage": "https://github.com/Premchand006/whatsapp-bulk-message-sender#readme",
   "bugs": {
-    "url": "https://github.com/Premchand006/Whatsapp_bulk_message_sender/issues"
+    "url": "https://github.com/Premchand006/whatsapp-bulk-message-sender/issues"
   },
   "private": true,
   "workspaces": [
@@ -42,5 +42,6 @@
   },
   "devDependencies": {
     "concurrently": "^8.2.2"
-  }
+  },
+  "license": "MIT"
 }
