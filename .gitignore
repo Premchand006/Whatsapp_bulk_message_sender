@@ -40,10 +40,12 @@ logs/
 .DS_Store
 Thumbs.db
 
-# Docker
-.dockerignore
 
 # Testing
 coverage/
 .nyc_output/
 
+
+# WhatsApp Web cache
+.wwebjs_cache/
+.wwebjs_auth/

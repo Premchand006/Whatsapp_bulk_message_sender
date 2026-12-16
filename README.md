@@ -1,403 +1,207 @@
-# WhatsApp Web Bulk Messaging Platform
+# WhatsApp Bulk Message Sender
 
-A production-oriented, locally hosted, secure web application for sending personalized WhatsApp messages in bulk using WhatsApp Web automation.
+**Send personalized WhatsApp messages to a list of opted-in contacts, from a CSV file or pasted numbers, with rate limiting, pause/resume and live progress.** It's a free, open-source web app that runs on your own computer, using WhatsApp Web automation through [whatsapp-web.js](https://github.com/wwebjs/whatsapp-web.js). There's no WhatsApp Business API account to set up and no monthly fee.
 
-## ⚠️ **IMPORTANT SECURITY WARNING**
+![Node.js](https://img.shields.io/badge/Node.js-22_LTS-339933?logo=node.js&logoColor=white)
+![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black)
+![whatsapp-web.js](https://img.shields.io/badge/whatsapp--web.js-1.34-25D366?logo=whatsapp&logoColor=white)
+![SQLite](https://img.shields.io/badge/SQLite-local-003B57?logo=sqlite&logoColor=white)
+![Tests](https://img.shields.io/badge/tests-62_passing-brightgreen)
+![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
 
-**Use responsibly. Do not send unsolicited messages.** This tool is designed for legitimate business communications and personal use only. Sending spam or unsolicited messages may violate WhatsApp's Terms of Service and local laws.
+![WhatsApp bulk message sender: recipients, message template and live sending progress](docs/screenshot.png)
+
+**Quick links:** [Features](#-features) · [Quick start](#-quick-start) · [Simulation mode](#simulation-mode-no-phone-needed) · [API](#-rest-api) · [Troubleshooting](#-troubleshooting)
+
+## Use cases
+
+Use it for people who **asked** to hear from you:
+
+- appointment and booking reminders for clinics, salons and tutors
+- event, workshop and webinar notifications for registered attendees
+- class and exam updates for students and parents
+- order and delivery updates for existing customers
+- announcements for clubs, societies, residents' associations and community groups
+
+Each message is personalized with `{{name}}` and `{{number}}` placeholders, so every recipient gets their own message rather than a broadcast.
+
+## ⚠️ Important: use responsibly
+
+**Do not send unsolicited messages.** This tool is for legitimate communication with people who have agreed to hear from you (customers, members, students, event attendees, ...). Bulk messaging through WhatsApp Web is not an official WhatsApp API: sending spam, or sending too fast, violates WhatsApp's Terms of Service and can get your number banned. The app enforces delays, hourly/daily limits and an explicit consent confirmation, but you remain responsible for how you use it.
 
 ## 🏗️ Architecture
 
 ```
-┌─────────────────────────────────────┐
-│         FRONTEND (React)            │
-│  - Input: CSV/Manual                │
-│  - Template Editor                  │
-│  - QR Modal                         │
-│  - Real-time Progress               │
-└──────────────┬──────────────────────┘
-               │ REST + WebSocket
-               ▼
-┌─────────────────────────────────────┐
-│      BACKEND (Node.js/Express)     │
-│  - API Routes                       │
-│  - Socket.IO Server                │
-│  - WhatsApp Service (whatsapp-web.js)│
-│  - Job Queue (BullMQ + Redis)      │
-│  - Database (SQLite)               │
-└──────────────┬──────────────────────┘
-               │ Puppeteer
-               ▼
-┌─────────────────────────────────────┐
-│      WhatsApp Web (Local)          │
-│      (User scans QR locally)       │
-└─────────────────────────────────────┘
+┌──────────────────────────────────────┐
+│          FRONTEND (React + Vite)      │
+│  - Recipients: paste text / CSV       │
+│  - Template editor + live preview     │
+│  - QR modal, live progress & logs     │
+│  - Pause / Resume / Stop / Retry      │
+│  - Job history + CSV report download  │
+└──────────────────┬───────────────────┘
+                   │ REST + WebSocket (Socket.IO)
+                   ▼
+┌──────────────────────────────────────┐
+│        BACKEND (Node.js / Express)    │
+│  - API routes + Socket.IO server      │
+│  - Job runner (sequential, persistent)│
+│  - WhatsApp service (whatsapp-web.js) │
+│  - SQLite database (better-sqlite3)   │
+│  - JSONL audit log (winston)          │
+└──────────────────┬───────────────────┘
+                   │ Puppeteer (headless Chrome)
+                   ▼
+┌──────────────────────────────────────┐
+│   WhatsApp Web (your linked device)   │
+└──────────────────────────────────────┘
 ```
 
-## 🚀 Quick Start
+**Job runner design.** There is a single WhatsApp session, so messages must go out one at a time. Instead of an external queue (earlier versions used BullMQ + Redis), the backend runs a small sequential runner whose whole state lives in SQLite:
+
+- every recipient is a row with a status: `pending → sending → sent | failed | skipped | cancelled`
+- pause / resume / stop / retry are simple status changes that take effect immediately (waiting delays are interrupted)
+- jobs survive a server restart: active jobs continue automatically; a message that was mid-send during a crash is marked *failed (delivery unknown)* rather than being re-sent blindly
+- jobs are processed in the order they were created; hourly/daily limits are counted across **all** jobs
+- if WhatsApp disconnects, the job waits and continues once you reconnect
+
+## 🚀 Quick start
 
 ### Prerequisites
 
-- Node.js >= 18
-- Docker and Docker Compose (for containerized setup)
-- Redis (or use Docker Compose)
+- **Node.js 20.19+ or 22+** (https://nodejs.org)
+- A phone with WhatsApp to link as a device
+- Docker is optional
 
-### Option 1: Docker Setup (Recommended)
+### Local setup (recommended)
 
-1. **Clone and navigate to the project:**
-   ```bash
-   cd Whatsapp
-   ```
+```bash
+# 1. Install dependencies (installs client + server via npm workspaces)
+npm install
 
-2. **Copy environment file:**
-   ```bash
-   cp .env.example .env
-   ```
+# 2. Configure (optional - defaults work out of the box)
+cp .env.example server/.env        # Windows: copy .env.example server\.env
 
-3. **Start all services:**
-   ```bash
-   docker-compose up -d
-   ```
+# 3. Run backend (:3001) and frontend (:5173) together
+npm run dev
+```
 
-4. **Access the application:**
-   - Frontend: http://localhost:5173
-   - Backend API: http://localhost:3001
+Open **http://localhost:5173**, scan the QR code with WhatsApp (*Settings → Linked devices → Link a device*), and you're ready.
 
-### Option 2: Local Development Setup
+The first `npm install` downloads a Chromium build for Puppeteer (~150 MB).
 
-1. **Install dependencies:**
-   ```bash
-   npm install
-   cd server && npm install
-   cd ../client && npm install
-   ```
+### Simulation mode (no phone needed)
 
-2. **Set up environment:**
-   ```bash
-   cp .env.example .env
-   # Edit .env with your configuration
-   ```
+```bash
+npm run dev:sim
+```
 
-3. **Start Redis (if not using Docker):**
-   ```bash
-   # Using Docker:
-   docker run -d -p 6379:6379 redis:7-alpine
-   
-   # Or install Redis locally
-   ```
+This runs the whole app against a **simulated** WhatsApp that never sends anything. It's for demos and for trying the workflow safely. A purple banner marks the mode. Numbers ending in `0000` fail as "not on WhatsApp", and numbers ending in `1111` fail once and then succeed on retry. Simulation uses a separate database (`wa_sender.simulation.db`), so fake sends never affect real duplicate protection or rate limits.
 
-4. **Start development servers:**
-   ```bash
-   # From root directory
-   npm run dev
-   
-   # Or separately:
-   npm run dev:server  # Backend on :3001
-   npm run dev:client  # Frontend on :5173
-   ```
+### Single-process mode
+
+```bash
+npm start          # builds the client, then the backend serves it at http://localhost:3001
+```
+
+### Docker
+
+```bash
+docker compose up -d --build
+```
+
+Frontend: http://localhost:5173 · Backend: http://localhost:3001 (both bound to localhost only). The session and database are stored in `server/data`, so you stay logged in across restarts. View the logs with `docker compose logs -f backend`.
 
 ## 📋 Features
 
-### 1. Data Input
-- **Manual Input**: Paste phone numbers and names in text area
-- **CSV Upload**: Upload CSV file with `number,name` format
-- **Validation**: Automatic phone number normalization and validation
-- **Preview**: See parsed data before sending
+| Area | What it does |
+|---|---|
+| **Input** | Paste `number,name` lines (comma, semicolon or tab separated) and/or upload a CSV. CSV headers such as `number`, `phone`, `mobile`, `name`, `full name` are recognized, as are Excel's UTF-8 BOM and files without headers. |
+| **Validation** | Numbers are normalized to digits, `00` prefixes stripped, optional default country code applied, numbers outside 8–15 digits rejected, duplicates merged (CSV name wins). It shows counts of duplicates, invalid numbers and numbers already messaged before. |
+| **Templates** | `{{name}}` and `{{number}}` placeholders, with a live WhatsApp-style preview. Rendering is plain string substitution (no code execution). |
+| **WhatsApp connection** | QR code in a modal, live connection state, linked-account display, logout, automatic reconnect, optional saved session. |
+| **Sending** | Strictly sequential, randomized delay between min/max, hourly and daily limits (global), and a pre-send check that the number is on WhatsApp (if not, it fails at once with no retries). Transient errors are retried up to 3 times. |
+| **Control** | Pause, resume, stop (cancels remaining), retry all failed. |
+| **Tracking** | Real-time progress (sent / failed / skipped / pending), live log, list of failed numbers with reasons, job history, CSV report per job. |
+| **Duplicate protection** | Numbers that were messaged in earlier jobs are skipped by default (this can be turned off per job). |
+| **Safety bounds** | The server enforces a minimum delay of 2 s, at most 200/hour, at most 1000/day, at most 5000 recipients per job, and requires consent on every job. |
 
-### 2. Message Template Engine
-- **Placeholders**: Use `{{name}}` and `{{number}}` in templates
-- **Preview**: See sample rendered messages before sending
-- **Safe Rendering**: No code execution, only template substitution
+## 🔧 Configuration (`server/.env`)
 
-### 3. WhatsApp Connection
-- **QR Code Login**: Scan QR code in modal popup
-- **Session Persistence**: Optional session saving for auto-reconnect
-- **Auto-reconnect**: Automatic reconnection if session is saved
-- **Status Monitoring**: Real-time connection status
+| Variable | Default | Description |
+|---|---|---|
+| `PORT` | `3001` | Backend port |
+| `HOST` | `127.0.0.1` | Bind address. Keep it local; set `0.0.0.0` only inside Docker |
+| `FRONTEND_URL` | `http://localhost:5173` | Allowed CORS origin(s), comma separated |
+| `DB_PATH` | `./data/wa_sender.db` | SQLite database file |
+| `LOG_FILE` | `./logs/wa_sender_log.jsonl` | JSONL audit log |
+| `WA_SESSION_PATH` | `./data/wa_session` | WhatsApp session directory |
+| `WA_SESSION_SAVE_ENABLED` | `true` | `false` = log in with a QR code on every start |
+| `PUPPETEER_EXECUTABLE_PATH` | *(Puppeteer's Chrome)* | Use an installed Chrome/Chromium instead |
+| `DEFAULT_COUNTRY_CODE` | *(empty)* | Prefix for national numbers, e.g. `91` |
+| `MIN_PHONE_LENGTH` | `8` | Minimum digits after normalization |
+| `DEFAULT_MIN_DELAY` / `DEFAULT_MAX_DELAY` | `5` / `15` | Seconds between messages, used when the client doesn't send them |
+| `DEFAULT_MAX_PER_HOUR` / `DEFAULT_MAX_PER_DAY` | `50` / `500` | Rate limits, used when the client doesn't send them |
 
-### 4. Automated Sending
-- **Sequential Sending**: One message at a time (no parallel sends)
-- **Rate Limiting**: Configurable delays and limits
-- **Randomized Delays**: Random delay between min/max values
-- **Progress Tracking**: Real-time progress updates
-- **Error Handling**: Automatic retry for transient errors
+**Rate-limit advice:** start conservatively (5–15 s delays, ≤ 50/hour) and only message people who expect to hear from you. New or rarely used WhatsApp accounts are restricted much faster.
 
-### 5. Control & Management
-- **Pause/Resume**: Pause and resume sending jobs
-- **Stop**: Stop entire job queue
-- **Retry Failed**: Retry individual failed messages
-- **Job Status**: View detailed job status and statistics
+## 📡 REST API
 
-### 6. Logging & Audit
-- **JSONL Logs**: Structured logging in `wa_sender_log.jsonl`
-- **SQLite Database**: Persistent storage of jobs, messages, and errors
-- **Real-time Logs**: Streaming logs in UI
-- **API Access**: Fetch logs via REST API
+All endpoints are under `/api`. Errors return `{ "error": "<code>", "message": "<text>" }`.
 
-## 🔧 Configuration
+| Method & path | Purpose |
+|---|---|
+| `POST /validate` | Parse & merge input. JSON `{ rawText, template }` or multipart (`csvFile`, `rawText`, `template`). Returns `{ entries, preview, total, duplicatesRemoved, invalidRemoved, invalidSamples, alreadyMessaged, sourceCounts, templateErrors }` |
+| `POST /start` | `{ entries, template, options, consent: true }` → `{ jobId, total, options }`. Options: `minDelay, maxDelay, randomize, maxPerHour, maxPerDay, skipPreviouslySent` |
+| `POST /control` | `{ jobId, action: "pause" \| "resume" \| "stop" \| "retry" }` → `{ success, job }` (409 if not allowed in the current state) |
+| `POST /retry` | `{ jobId }`: re-queue all failed messages |
+| `GET /status/:jobId` | Job summary: `{ jobId, status, total, sent, failed, skipped, pending, cancelled, currentNumber, ... }` |
+| `GET /jobs?limit=20` | Recent jobs with summaries |
+| `GET /jobs/:jobId/recipients?status=failed` | Per-recipient details |
+| `GET /jobs/:jobId/export` | CSV report (number, name, status, attempts, sent_at, error, message) |
+| `GET /logs?jobId=...&limit=100` | Recipients and error records for a job |
+| `GET /qr` | Current QR `{ qrBase64, ttl }` (404 if none) |
+| `GET /whatsapp/status` | `{ connected, state, message, account, sessionSaved }` |
+| `POST /whatsapp/logout` | Unlink the device and generate a new QR code |
+| `GET /health` | Liveness check (outside `/api`) |
 
-### Environment Variables
+Job statuses: `active`, `paused`, `stopped`, `completed`.
 
-Edit `.env` file:
+## 🔌 Socket.IO events (server → client)
 
-```env
-# Server
-PORT=3001
-NODE_ENV=development
-
-# Redis
-REDIS_HOST=localhost
-REDIS_PORT=6379
-
-# Database
-DB_PATH=./data/wa_sender.db
-
-# WhatsApp Session
-WA_SESSION_PATH=./data/wa_session
-WA_SESSION_SAVE_ENABLED=false
-
-# Rate Limiting (seconds)
-DEFAULT_MIN_DELAY=5
-DEFAULT_MAX_DELAY=15
-DEFAULT_MAX_PER_HOUR=50
-DEFAULT_MAX_PER_DAY=500
-```
-
-### Rate Limiting Best Practices
-
-- **Min Delay**: Minimum seconds between messages (recommended: 5-10s)
-- **Max Delay**: Maximum seconds between messages (recommended: 15-30s)
-- **Max Per Hour**: Maximum messages per hour (recommended: 30-50)
-- **Max Per Day**: Maximum messages per day (recommended: 200-500)
-
-**Important**: Start with conservative limits and adjust based on your use case. WhatsApp may rate-limit or ban accounts that send too many messages too quickly.
-
-## 📡 API Endpoints
-
-### POST `/api/validate`
-Validate input data (text + CSV) and get a merged, deduplicated preview.
-
-**Request (JSON - text only):**
-```json
-{
-  "rawText": "1234567890,John Doe\n0987654321,Jane Smith",
-  "template": "Hello {{name}}! Your number is {{number}}."
-}
-```
-
-**Request (multipart/form-data - CSV and optional text):**
-- `csvFile`: CSV file with `number,name` columns
-- `rawText` (optional): text input in `number,name` format
-- `template` (optional): message template
-
-**Response:**
-```json
-{
-  "entries": [
-    { "number": "1234567890", "name": "John Doe" },
-    { "number": "0987654321", "name": "Jane Smith" }
-  ],
-  "preview": [
-    {
-      "number": "1234567890",
-      "name": "John Doe",
-      "exampleMessage": "Hello John Doe! Your number is 1234567890."
-    }
-  ],
-  "duplicatesRemoved": 1,
-  "sourceCounts": {
-    "csv": 2,
-    "text": 1
-  },
-  "total": 2
-}
-```
-
-### POST `/api/start`
-Start a new sending job.
-
-**Request:**
-```json
-{
-  "entries": [
-    { "number": "1234567890", "name": "John Doe" }
-  ],
-  "template": "Hello {{name}}! Your number is {{number}}.",
-  "options": {
-    "minDelay": 5,
-    "maxDelay": 15,
-    "randomize": true,
-    "maxPerHour": 50,
-    "maxPerDay": 500,
-    "saveSession": false
-  }
-}
-```
-
-**Response:**
-```json
-{
-  "jobId": "job-123"
-}
-```
-
-### POST `/api/control`
-Control job execution.
-
-**Request:**
-```json
-{
-  "jobId": "job-123",
-  "action": "pause" | "resume" | "stop"
-}
-```
-
-### GET `/api/status/:jobId`
-Get job status.
-
-**Response:**
-```json
-{
-  "jobId": "job-123",
-  "status": "active",
-  "sent": 10,
-  "failed": 2,
-  "total": 100,
-  "currentNumber": "1234567890"
-}
-```
-
-### GET `/api/qr`
-Get current QR code for WhatsApp login.
-
-**Response:**
-```json
-{
-  "qrBase64": "data:image/png;base64,...",
-  "ttl": 60
-}
-```
-
-### GET `/api/logs?jobId=job-123&limit=100`
-Get logs for a job.
-
-## 🔌 WebSocket Events (Socket.IO)
-
-### Server → Client
-
-- **`qr`**: QR code update
-  ```json
-  { "qrBase64": "data:image/png;base64,...", "ttl": 60 }
-  ```
-
-- **`status`**: Connection status
-  ```json
-  { "connected": true, "message": "Connected to WhatsApp" }
-  ```
-
-- **`progress`**: Job progress update
-  ```json
-  {
-    "jobId": "job-123",
-    "sent": 10,
-    "failed": 2,
-    "total": 100,
-    "currentNumber": "1234567890"
-  }
-  ```
-
-- **`log`**: Log entry
-  ```json
-  { "level": "info", "text": "Message sent successfully", "ts": "2024-01-01T12:00:00Z" }
-  ```
-
-### Client → Server
-
-- **`subscribeJob`**: Subscribe to job updates
-  ```javascript
-  socket.emit('subscribeJob', 'job-123')
-  ```
+| Event | Payload |
+|---|---|
+| `status` | WhatsApp state: `{ connected, state: initializing\|qr\|authenticated\|ready\|disconnected\|error, message, account }` |
+| `qr` | `{ qrBase64, ttl }`, also sent to newly connected browsers if a QR is pending |
+| `progress` | Job summary (same shape as `GET /status/:jobId`), broadcast on every change |
+| `log` | `{ jobId, level, text, ts }` |
 
 ## 🧪 Testing
 
-Run tests:
-
 ```bash
-cd server
-npm test
+npm test            # runs the server test suite (Jest + Supertest)
 ```
 
-Tests include:
-- CSV parser validation
-- Template rendering
-- Phone number normalization
+The tests cover the parsers, phone normalization, the template engine, and the API end to end with a fake WhatsApp client. The job runner tests cover ordering, delays, retries, permanent failures, pause/resume/stop, rate limits, waiting for a connection, and crash recovery.
 
 ## 🐛 Troubleshooting
 
-### QR Code Not Appearing
+- **QR code doesn't appear:** WhatsApp Web takes 10–30 s to load on the first start. Check the backend terminal for errors. Click *Show QR code* in the status panel.
+- **Chrome fails to launch:** reinstall dependencies (`npm install` downloads Chrome) or set `PUPPETEER_EXECUTABLE_PATH` to an installed Chrome.
+- **"Not registered on WhatsApp":** the number has no WhatsApp account, or it is missing its country code. Set `DEFAULT_COUNTRY_CODE` if your list uses national numbers.
+- **Job is "Sending" but nothing happens:** look at the live log. The job is either waiting for the rate limit, waiting for WhatsApp to reconnect, or sleeping the configured delay.
+- **Stuck login / wrong account:** click *Log out*, or stop the server and delete `server/data/wa_session`.
+- **Port already in use:** change `PORT` in `server/.env` (and `VITE_BACKEND_URL` for the dev proxy), or stop the other process (`netstat -ano | findstr :3001`, then `taskkill /PID <pid> /F`).
 
-1. Check browser console for errors
-2. Verify WebSocket connection is established
-3. Check backend logs for WhatsApp client errors
-4. Try refreshing the page and starting a new session
+## 🔒 Security & privacy
 
-### Messages Not Sending
-
-1. **Check WhatsApp Connection**: Ensure QR code is scanned and status shows "Connected"
-2. **Check Rate Limits**: Verify you haven't exceeded hourly/daily limits
-3. **Check Logs**: Review error logs in the UI or log files
-4. **Verify Numbers**: Ensure phone numbers are in international format (with country code)
-5. **Check Session**: If session expired, scan QR code again
-
-### Redis Connection Errors
-
-1. Verify Redis is running: `docker ps` or `redis-cli ping`
-2. Check Redis host/port in `.env`
-3. For Docker setup, ensure Redis service is up: `docker-compose ps`
-
-### Database Errors
-
-1. Ensure `data/` directory exists and is writable
-2. Check database path in `.env`
-3. For Docker, check volume mounts in `docker-compose.yml`
-
-### Port Already in Use
-
-1. Change ports in `.env` and `docker-compose.yml`
-2. Kill process using the port:
-   ```bash
-   # Windows
-   netstat -ano | findstr :3001
-   taskkill /PID <PID> /F
-   
-   # Linux/Mac
-   lsof -ti:3001 | xargs kill
-   ```
-
-## 🔒 Security Considerations
-
-1. **Local Only**: This application is designed to run locally. Do not expose to public internet.
-2. **Session Data**: WhatsApp session data is stored locally. Keep it secure.
-3. **Rate Limiting**: Always use conservative rate limits to avoid account bans.
-4. **No Spam**: Only send messages to users who have consented to receive them.
-5. **Data Privacy**: Phone numbers and messages are stored locally. Ensure proper data protection.
+1. **Local only.** The backend binds to `127.0.0.1` and has no authentication, so do not expose it to the internet. Other websites open in your browser are also blocked: the backend rejects requests and live-update (Socket.IO) connections from pages it didn't serve, rejects foreign `Host` headers (DNS rebinding), accepts only JSON request bodies (so cross-site forms don't work), and can't be embedded in other sites. Without this, any web page could read your linked account and recipient data, or log you out. Extra hosts/origins can be allowed with `ALLOWED_HOSTS` / `FRONTEND_URL`.
+2. **Session data.** `server/data/wa_session` gives full access to the linked WhatsApp account. Keep it private, and use *Log out* when you are done on a shared machine.
+3. **Personal data.** Phone numbers, names and messages are stored in `server/data/wa_sender.db` and the logs. Delete them when you no longer need them.
+4. **Consent.** Every job requires an explicit confirmation that recipients have opted in.
 
 ## 📝 License
 
-This project is for educational and legitimate business use only. Users are responsible for complying with WhatsApp's Terms of Service and applicable laws.
+Released under the [MIT License](LICENSE).
 
-## 🤝 Contributing
-
-This is a private project. For issues or improvements, please contact the maintainer.
-
-## 📞 Support
-
-For issues or questions:
-1. Check the Troubleshooting section
-2. Review logs in `logs/wa_sender_log.jsonl`
-3. Check browser console and server logs
-
----
-
-**Remember**: Use responsibly. Do not send unsolicited messages.
-
+This project is not affiliated with or endorsed by WhatsApp or Meta. Users are responsible for complying with WhatsApp's Terms of Service and applicable laws (e.g. anti-spam and data-protection regulations). Only message people who have opted in.

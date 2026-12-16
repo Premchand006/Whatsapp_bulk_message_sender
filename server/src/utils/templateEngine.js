@@ -1,8 +1,12 @@
 /**
  * Safe template engine for rendering messages with placeholders
- * Supports {{name}} and {{number}} placeholders
+ * Supports {{name}} and {{number}} placeholders (whitespace inside braces allowed)
  * No code execution, only string replacement
  */
+
+const SUPPORTED = ['name', 'number'];
+const PLACEHOLDER_RE = /\{\{\s*([^{}]*?)\s*\}\}/g;
+const MAX_TEMPLATE_LENGTH = 4000;
 
 /**
  * Render template with placeholders
@@ -19,28 +23,13 @@ function renderTemplate(template, data) {
     throw new Error('Data must be an object');
   }
 
-  let result = template;
-
-  // Replace {{name}} placeholder
-  if (data.name !== undefined && data.name !== null) {
-    const nameValue = String(data.name).trim();
-    result = result.replace(/\{\{name\}\}/g, nameValue);
-  }
-
-  // Replace {{number}} placeholder
-  if (data.number !== undefined && data.number !== null) {
-    const numberValue = String(data.number).trim();
-    result = result.replace(/\{\{number\}\}/g, numberValue);
-  }
-
-  // Warn about unmatched placeholders (optional, for debugging)
-  const unmatchedPlaceholders = result.match(/\{\{[^}]+\}\}/g);
-  if (unmatchedPlaceholders && unmatchedPlaceholders.length > 0) {
-    // Don't throw, just log - might be intentional
-    console.debug('Unmatched placeholders:', unmatchedPlaceholders);
-  }
-
-  return result;
+  return template.replace(PLACEHOLDER_RE, (match, key) => {
+    if (!SUPPORTED.includes(key)) {
+      return match; // leave unknown placeholders untouched
+    }
+    const value = data[key];
+    return value === undefined || value === null ? '' : String(value).trim();
+  });
 }
 
 /**
@@ -61,16 +50,15 @@ function validateTemplate(template) {
     return { valid: false, errors };
   }
 
-  // Check for valid placeholder syntax
-  const placeholderRegex = /\{\{[^}]+\}\}/g;
-  const placeholders = template.match(placeholderRegex) || [];
-  
-  const validPlaceholders = ['{{name}}', '{{number}}'];
-  placeholders.forEach(placeholder => {
-    if (!validPlaceholders.includes(placeholder)) {
-      errors.push(`Invalid placeholder: ${placeholder}. Only {{name}} and {{number}} are supported.`);
+  if (template.length > MAX_TEMPLATE_LENGTH) {
+    errors.push(`Template is too long (maximum ${MAX_TEMPLATE_LENGTH} characters)`);
+  }
+
+  for (const match of template.matchAll(PLACEHOLDER_RE)) {
+    if (!SUPPORTED.includes(match[1])) {
+      errors.push(`Invalid placeholder: ${match[0]}. Only {{name}} and {{number}} are supported.`);
     }
-  });
+  }
 
   return {
     valid: errors.length === 0,
@@ -80,6 +68,6 @@ function validateTemplate(template) {
 
 module.exports = {
   renderTemplate,
-  validateTemplate
+  validateTemplate,
+  MAX_TEMPLATE_LENGTH
 };
-
