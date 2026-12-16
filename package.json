@@ -1,7 +1,27 @@
 {
   "name": "whatsapp-bulk-messaging",
   "version": "1.1.0",
-  "description": "WhatsApp Web Bulk Messaging Platform",
+  "description": "WhatsApp bulk message sender: personalized messages to opted-in contacts from CSV or pasted lists, with rate limiting, pause/resume and live progress. Local React + Node.js app on whatsapp-web.js.",
+  "keywords": [
+    "whatsapp",
+    "whatsapp-bulk-sender",
+    "whatsapp-bulk-message",
+    "whatsapp-web.js",
+    "whatsapp-automation",
+    "bulk-messaging",
+    "personalized-messages",
+    "csv",
+    "react",
+    "nodejs"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Premchand006/Whatsapp_bulk_message_sender.git"
+  },
+  "homepage": "https://github.com/Premchand006/Whatsapp_bulk_message_sender#readme",
+  "bugs": {
+    "url": "https://github.com/Premchand006/Whatsapp_bulk_message_sender/issues"
+  },
   "private": true,
   "workspaces": [
     "client",

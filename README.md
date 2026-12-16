@@ -1,6 +1,28 @@
-# WhatsApp Web Bulk Messaging Platform
+# WhatsApp Bulk Message Sender
 
-A locally hosted web application for sending personalized WhatsApp messages to a list of contacts who have **opted in**, using WhatsApp Web automation ([whatsapp-web.js](https://github.com/wwebjs/whatsapp-web.js)).
+**Send personalized WhatsApp messages to a list of opted-in contacts, from a CSV file or pasted numbers, with rate limiting, pause/resume and live progress.** It's a free, open-source web app that runs on your own computer, using WhatsApp Web automation through [whatsapp-web.js](https://github.com/wwebjs/whatsapp-web.js). There's no WhatsApp Business API account to set up and no monthly fee.
+
+![Node.js](https://img.shields.io/badge/Node.js-22_LTS-339933?logo=node.js&logoColor=white)
+![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black)
+![whatsapp-web.js](https://img.shields.io/badge/whatsapp--web.js-1.34-25D366?logo=whatsapp&logoColor=white)
+![SQLite](https://img.shields.io/badge/SQLite-local-003B57?logo=sqlite&logoColor=white)
+![Tests](https://img.shields.io/badge/tests-62_passing-brightgreen)
+
+![WhatsApp bulk message sender: recipients, message template and live sending progress](docs/screenshot.png)
+
+**Quick links:** [Features](#-features) · [Quick start](#-quick-start) · [Simulation mode](#simulation-mode-no-phone-needed) · [API](#-rest-api) · [Troubleshooting](#-troubleshooting)
+
+## Use cases
+
+Use it for people who **asked** to hear from you:
+
+- appointment and booking reminders for clinics, salons and tutors
+- event, workshop and webinar notifications for registered attendees
+- class and exam updates for students and parents
+- order and delivery updates for existing customers
+- announcements for clubs, societies, residents' associations and community groups
+
+Each message is personalized with `{{name}}` and `{{number}}` placeholders, so every recipient gets their own message rather than a broadcast.
 
 ## ⚠️ Important: use responsibly
 
